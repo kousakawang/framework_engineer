@@ -1,0 +1,18 @@
+configs/phase1_targets.example.py
+  h_4e38b39f2c2891 13,15,20,24,28-29,33,38,45,51,63-64,67-72
+configs/old_example.py
+  h_4e38b39f2c2891 1-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f81d1145b045a7c891489d5b79ee210fef20197c",
+  "prompts": {},
+  "humans": {
+    "h_4e38b39f2c2891": {
+      "author": "wanghanpei <wanghanpei@bytedance.com>"
+    }
+  },
+  "attestation_metadata": {},
+  "remote_transcripts": {}
+}
