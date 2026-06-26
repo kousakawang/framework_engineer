@@ -9,22 +9,28 @@ Phase 1.2 支持单目标和基础多目标 launcher。多目标只表示“多�
 任务启动前必须用工具检查，而不是通过对话猜测：
 
 1. `validate-config --config <config.py>`：检查配置必填项、目标文件、行号解析和输出目录。
-2. `run-phase1 --config <config.py>` 内部的 baseline：验证服务启动命令和 workload 命令可运行。
+2. `run-baseline`：验证服务启动命令和 workload 命令可运行。
 3. `resolve-interface`：确认 target 和 forward boundary 行号解析到预期接口。
 4. `probe-target-calls`：确认 target 在 non-cudagraph workload 下确实被调用。
 
 如果配置、服务、workload 或目标接口不满足要求，停止在失败步骤并报告错误。Framework Engineer 在 Phase 1.2 没有义务修复用户服务脚本、数据集或环境问题。
 
-## Phase 1.2 流程
+## Phase 1.2 流程模式
 
-推荐入口：
+Framework Engineer 支持两种运行模式。
+
+Agent 模式是正式工作方式：读取用户配置后，按细粒度 CLI 分步执行，每一步检查 JSON 输出和产物，再决定继续、中断或调整参数。
+
+Batch 模式是批处理捷径：
 
 ```bash
 python -m framework_engineer.cli validate-config --config <config.py>
 python -m framework_engineer.cli run-phase1 --config <config.py>
 ```
 
-`run-phase1` 执行：
+`run-phase1` 适合 CI smoke、稳定复跑，或用户明确要求一键跑完整流程。不要把它当成替代 agent 判断的唯一入口。
+
+无论使用哪种模式，完整链路都包含：
 
 1. 初始化每个目标的 task pack。
 2. group-level baseline，最多运行一次。
@@ -64,7 +70,7 @@ python -m framework_engineer.cli run-phase1 --config <config.py>
 
 ## 完成标准
 
-每个 target 的 `validate-task-pack` 必须通过，且 `run-phase1` 的目标状态为 `ok`。
+每个 target 的 `validate-task-pack` 必须通过。若使用 batch 模式，`run-phase1` 的目标状态也必须为 `ok`。
 
 `validate-task-pack` 至少确认：
 

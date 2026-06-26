@@ -1,7 +1,12 @@
 # Framework Engineer Phase 1.2 Tests
 
-这些测试用于验证 config 驱动的 snapshot task-pack 生成系统。默认入口是
-`validate-config` 和 `run-phase1`；单步 CLI 流程只作为 debug 路径保留。
+这些测试用于验证 config 驱动的 snapshot task-pack 生成系统。
+
+CI / 本地测试不使用真实用户配置；它通过 toy target 覆盖 CLI、snapshot、selector、
+harness 和 batch launcher 的代码路径。
+
+真实 Framework Engineer Agent 工作时应读取用户配置，并优先按细粒度 CLI 分步执行。
+`run-phase1` 是 batch/smoke/稳定复跑入口，不是 agent 的唯一工作方式。
 
 ## 本地快速测试
 
@@ -49,10 +54,16 @@ targets = [
 ]
 ```
 
-然后运行：
+Agent 模式建议先验证配置，然后按 `prompts/start_phase1_validation.md` 中的细粒度 CLI
+逐步执行、检查每一步产物：
 
 ```bash
 python3 -m framework_engineer.cli validate-config --config /tmp/phase1_targets.py
+```
+
+如果配置、服务和 target 已经稳定，或只想做 batch smoke，可以一键运行：
+
+```bash
 python3 -m framework_engineer.cli run-phase1 --config /tmp/phase1_targets.py
 ```
 
