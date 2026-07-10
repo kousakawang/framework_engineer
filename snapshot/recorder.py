@@ -152,16 +152,20 @@ class SnapshotRecorder:
                 forward_id,
             )
 
-            _sync_cuda()
-            outputs = fn(*args, **kwargs)
-            _sync_cuda()
+            outputs, original_call_timing = self._measure_original_call(fn, args, kwargs)
 
             if not should_track:
                 self._record_dropped_hit(group_digest)
                 return outputs
 
             if not should_save:
-                self._record_group_hit(group_digest, forward_id, call_index_global, call_index_in_forward)
+                self._record_group_hit(
+                    group_digest,
+                    forward_id,
+                    call_index_global,
+                    call_index_in_forward,
+                    original_call_timing=original_call_timing,
+                )
                 return outputs
 
             post_inputs = {"args": tree_to_cpu(tuple(capture_args)), "kwargs": tree_to_cpu(dict(kwargs))}
@@ -178,6 +182,7 @@ class SnapshotRecorder:
                 forward_id=forward_id,
                 call_index_global=call_index_global,
                 call_index_in_forward=call_index_in_forward,
+                original_call_timing=original_call_timing,
                 effective_mutable_paths=effective_mutable_paths,
                 mutation_warnings=mutation_warnings,
             )
@@ -198,6 +203,7 @@ class SnapshotRecorder:
         forward_id: str,
         call_index_global: int,
         call_index_in_forward: int,
+        original_call_timing: dict[str, Any],
         effective_mutable_paths: list[str] | None = None,
         mutation_warnings: list[str] | None = None,
     ) -> SnapshotSample:
@@ -257,6 +263,7 @@ class SnapshotRecorder:
                 "time": time.time(),
                 "reason": reason,
                 "mutation_warning_count": len(mutation_warnings),
+                "original_call_timing": original_call_timing,
             },
             tolerance=self.tolerance,
         )
@@ -267,8 +274,44 @@ class SnapshotRecorder:
             call_index_global,
             call_index_in_forward,
             saved_sample=sample,
+            original_call_timing=original_call_timing,
         )
         return sample
+
+    def _measure_original_call(
+        self,
+        fn: Callable[..., Any],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> tuple[Any, dict[str, Any]]:
+        """Measure the original framework call without including snapshot dump time."""
+        torch = _torch()
+        cuda_available = bool(torch is not None and torch.cuda.is_available())
+
+        pre_sync_start = time.perf_counter()
+        if cuda_available:
+            _sync_cuda()
+        pre_sync_end = time.perf_counter()
+
+        call_start = time.perf_counter()
+        outputs = fn(*args, **kwargs)
+        call_return = time.perf_counter()
+        if cuda_available:
+            _sync_cuda()
+        call_end = time.perf_counter()
+
+        return outputs, {
+            "baseline_kind": "captured_original_call_timing_reference",
+            "timing_kind": "synchronized_cuda_wall_time" if cuda_available else "cpu_wall_time",
+            "elapsed_us": (call_end - call_start) * 1_000_000.0,
+            "python_call_us": (call_return - call_start) * 1_000_000.0,
+            "post_call_sync_us": (call_end - call_return) * 1_000_000.0 if cuda_available else 0.0,
+            "pre_call_sync_us_excluded": (pre_sync_end - pre_sync_start) * 1_000_000.0 if cuda_available else 0.0,
+            "cuda_available": cuda_available,
+            "dump_time_excluded": True,
+            "measured_region": "original_fn_call_plus_post_call_cuda_sync",
+            "note": "Reference only; prefer benchmark.py linked original timing when original_impl is executable.",
+        }
 
     def _resolve_forward_id(self, call_index_global: int) -> str:
         explicit = current_forward_id()
@@ -312,6 +355,7 @@ class SnapshotRecorder:
         call_index_in_forward: int,
         *,
         saved_sample: SnapshotSample | None = None,
+        original_call_timing: dict[str, Any] | None = None,
     ) -> None:
         index = self.store.read_raw_index()
         index.setdefault("schema_version", SCHEMA_VERSION)
@@ -350,9 +394,11 @@ class SnapshotRecorder:
             "forward_id": forward_id,
             "call_index_global": call_index_global,
             "call_index_in_forward": call_index_in_forward,
+            "original_call_timing": original_call_timing,
         }
         if group.get("first_seen") is None:
             group["first_seen"] = dict(group["last_seen"])
+        self._update_original_call_timing_summary(group, original_call_timing)
         if saved_sample is not None:
             samples = list(group.get("samples", []))
             samples.append(
@@ -372,6 +418,47 @@ class SnapshotRecorder:
             group["samples_per_forward"] = per_forward
         groups[group_key] = group
         self.store.write_raw_index(index)
+
+    @staticmethod
+    def _update_original_call_timing_summary(group: dict[str, Any], timing: dict[str, Any] | None) -> None:
+        if not timing or timing.get("elapsed_us") is None:
+            return
+        elapsed = float(timing["elapsed_us"])
+        python_call = float(timing.get("python_call_us", 0.0))
+        post_sync = float(timing.get("post_call_sync_us", 0.0))
+        summary = group.setdefault(
+            "original_call_timing_summary",
+            {
+                "baseline_kind": "captured_original_call_timing_reference",
+                "timing_kind": timing.get("timing_kind"),
+                "count": 0,
+                "total_elapsed_us": 0.0,
+                "mean_elapsed_us": 0.0,
+                "min_elapsed_us": None,
+                "max_elapsed_us": None,
+                "total_python_call_us": 0.0,
+                "mean_python_call_us": 0.0,
+                "total_post_call_sync_us": 0.0,
+                "mean_post_call_sync_us": 0.0,
+                "dump_time_excluded": True,
+                "note": "Reference only; prefer benchmark.py linked original timing when original_impl is executable.",
+            },
+        )
+        summary["count"] = int(summary.get("count", 0)) + 1
+        summary["total_elapsed_us"] = float(summary.get("total_elapsed_us", 0.0)) + elapsed
+        summary["mean_elapsed_us"] = summary["total_elapsed_us"] / summary["count"]
+        summary["min_elapsed_us"] = (
+            elapsed if summary.get("min_elapsed_us") is None else min(float(summary["min_elapsed_us"]), elapsed)
+        )
+        summary["max_elapsed_us"] = (
+            elapsed if summary.get("max_elapsed_us") is None else max(float(summary["max_elapsed_us"]), elapsed)
+        )
+        summary["total_python_call_us"] = float(summary.get("total_python_call_us", 0.0)) + python_call
+        summary["mean_python_call_us"] = summary["total_python_call_us"] / summary["count"]
+        summary["total_post_call_sync_us"] = float(summary.get("total_post_call_sync_us", 0.0)) + post_sync
+        summary["mean_post_call_sync_us"] = summary["total_post_call_sync_us"] / summary["count"]
+        if summary.get("timing_kind") != timing.get("timing_kind"):
+            summary["timing_kind"] = "mixed"
 
     def _record_dropped_hit(self, group_key: str) -> None:
         index = self.store.read_raw_index()

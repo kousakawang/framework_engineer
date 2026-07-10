@@ -77,6 +77,7 @@ class SnapshotSelector:
                 "interface": group.get("interface", {}),
                 "mutation": group.get("mutation", {}),
                 "tolerance": group.get("tolerance", {}),
+                "original_call_timing_summary": group.get("original_call_timing_summary", {}),
                 "selection": {
                     "priority": "required",
                     "reason": "top_frequency" if idx == 1 else "high_frequency_group",
@@ -125,6 +126,7 @@ def write_shape_list_summary(task_pack: Path, manifest: dict[str, Any]) -> None:
                 "total_hit_count": group.get("selection", {}).get("total_hit_count", 0),
                 "forward_hit_count": group.get("selection", {}).get("forward_hit_count", 0),
                 "selected_sample_count": group.get("selection", {}).get("selected_sample_count", 0),
+                "original_call_timing_summary": group.get("original_call_timing_summary", {}),
                 "group_key": group.get("group_key"),
                 "shape_hash": group.get("shape_hash"),
                 "snapshot_dir": f"snapshots/selected/{group['group_id']}",

@@ -79,6 +79,11 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(group["total_hit_count"], 6)
             self.assertEqual(group["forward_hit_count"], 2)
             self.assertEqual(group["sample_count"], 4)
+            timing_summary = group["original_call_timing_summary"]
+            self.assertEqual(timing_summary["baseline_kind"], "captured_original_call_timing_reference")
+            self.assertEqual(timing_summary["count"], 6)
+            self.assertTrue(timing_summary["dump_time_excluded"])
+            self.assertGreaterEqual(timing_summary["mean_elapsed_us"], 0)
             for count in group["samples_per_forward"].values():
                 self.assertLessEqual(count, 2)
 

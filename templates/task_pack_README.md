@@ -20,6 +20,7 @@ Kernel Engineer should optimize only the candidate implementation under the ABI 
 - `scripts/run_correctness.sh`: correctness command.
 - `scripts/run_benchmark.sh`: benchmark command.
 - `scripts/run_ncu.sh`: NCU command for hot cases.
+- `docs/original_capture_benchmark_summary.json`: advisory timing observed while capturing the original framework call.
 
 ## Allowed Edits
 
@@ -54,5 +55,7 @@ If linked original replay is unavailable in the current environment, run candida
 ```bash
 TARGET=candidate bash scripts/run_benchmark.sh
 ```
+
+`docs/original_capture_benchmark_summary.json` records capture-time original call timing and excludes snapshot dump time. Treat it as an advisory reference only. When linked `original_impl.py` is executable, use `TARGET=reference` or `TARGET=both` from `benchmark.py` as the speedup baseline.
 
 If either command fails before candidate work begins, return a task acceptance review to Framework Engineer.

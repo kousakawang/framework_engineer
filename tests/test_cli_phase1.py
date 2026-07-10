@@ -156,10 +156,13 @@ class Phase1CliEndToEndTests(unittest.TestCase):
             )
             self.assertTrue(validate["valid"], validate)
             self.assertFalse(validate["errors"], validate)
+            self.assertEqual(validate["original_capture_benchmark_check"]["status"], "present")
+            self.assertFalse(validate["original_capture_benchmark_check"]["speedup_baseline"])
 
             manifest = json.loads((task_pack / "snapshots" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["selected_group_count"], 1)
             self.assertEqual(manifest["selected_sample_count"], 4)
+            self.assertIn("original_call_timing_summary", manifest["case_groups"][0])
             first_sample = manifest["case_groups"][0]["samples"][0]
             sample_meta_path = (
                 task_pack
@@ -174,10 +177,22 @@ class Phase1CliEndToEndTests(unittest.TestCase):
             self.assertEqual(sample_meta["mutation"]["mutable_arg_paths"], ["kwargs.state.total"])
             self.assertEqual(sample_meta["mutation"]["detection_mode"], "auto_pre_post_diff")
             self.assertEqual(sample_meta["mutation"]["ignored_mutable_arg_paths"], [])
+            timing = sample_meta["capture"]["original_call_timing"]
+            self.assertEqual(timing["baseline_kind"], "captured_original_call_timing_reference")
+            self.assertTrue(timing["dump_time_excluded"])
+            self.assertGreaterEqual(timing["elapsed_us"], 0)
+
+            capture_benchmark = json.loads(
+                (task_pack / "docs" / "original_capture_benchmark_summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(capture_benchmark["status"], "present")
+            self.assertFalse(capture_benchmark["speedup_baseline"])
+            self.assertEqual(capture_benchmark["overall"]["count"], 4)
 
             shape_list = json.loads((task_pack / "shape_list.json").read_text(encoding="utf-8"))
             self.assertEqual(shape_list["source"], "snapshots/manifest.json")
             self.assertEqual(len(shape_list["shape_groups"]), 1)
+            self.assertIn("original_call_timing_summary", shape_list["shape_groups"][0])
 
             resolved = self._run_cli(
                 "resolve-interface",

@@ -445,6 +445,7 @@ def cmd_capture_snapshots(args: argparse.Namespace) -> int:
             workload_timeout=args.workload_timeout,
         )
     raw_index = SnapshotStore(snapshot_root).read_raw_index()
+    raw_timing_summary = _original_capture_timing_summary_from_raw_index(raw_index)
     report = {
         "target_name": target.qualified_name,
         "target_interface": target.to_dict(),
@@ -455,6 +456,7 @@ def cmd_capture_snapshots(args: argparse.Namespace) -> int:
         "raw_snapshot_count": raw_index.get("raw_sample_count", 0),
         "total_hit_count": raw_index.get("total_hit_count", 0),
         "dropped_hit_count": raw_index.get("dropped_hit_count", 0),
+        "original_capture_timing": raw_timing_summary.get("overall", {}),
         "mutation_warning_count": _mutation_warning_count(raw_index),
         "workload_returncode": result["workload"]["returncode"],
         "service_cmd": service_cmd,
@@ -466,6 +468,7 @@ def cmd_capture_snapshots(args: argparse.Namespace) -> int:
     docs = args.task_pack / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     _write_json(docs / "snapshot_capture_report.json", report)
+    _write_json(docs / "original_capture_timing_raw_summary.json", raw_timing_summary)
     print(json.dumps(report, sort_keys=True))
     return 0 if result["workload"]["returncode"] == 0 and raw_index.get("raw_sample_count", 0) else 1
 
@@ -480,7 +483,10 @@ def cmd_select_snapshots(args: argparse.Namespace) -> int:
     write_shape_list_summary(args.task_pack, manifest)
     docs = args.task_pack / "docs"
     docs.mkdir(parents=True, exist_ok=True)
+    capture_benchmark_summary = _original_capture_benchmark_summary_from_manifest(manifest)
     _write_json(docs / "snapshot_selection_report.json", manifest)
+    _write_json(docs / "original_capture_benchmark_summary.json", capture_benchmark_summary)
+    _write_original_capture_benchmark_report(docs / "original_capture_benchmark_report.md", capture_benchmark_summary)
     (docs / "snapshot_selection_report.md").write_text(
         "# Snapshot Selection Report\n\n"
         f"- raw_group_count: {manifest['raw_group_count']}\n"
@@ -497,6 +503,7 @@ def cmd_select_snapshots(args: argparse.Namespace) -> int:
                 "selected_sample_count": manifest["selected_sample_count"],
                 "selected_case_count": manifest["selected_group_count"],
                 "manifest": str(store.manifest_path),
+                "original_capture_benchmark_summary": str(docs / "original_capture_benchmark_summary.json"),
             },
             sort_keys=True,
         )
@@ -555,6 +562,7 @@ def cmd_validate_task_pack(args: argparse.Namespace) -> int:
         "errors": errors,
         "file_check": structure["file_check"],
         "snapshot_check": structure["snapshot_check"],
+        "original_capture_benchmark_check": _original_capture_benchmark_check(args.task_pack),
         "env_check": env_check or {"status": env_status},
         "correctness_smoke": {"status": correctness_status},
         "benchmark_smoke": {"status": benchmark_status},
@@ -1324,6 +1332,195 @@ def _mutation_warning_count(raw_index: dict[str, Any]) -> int:
         for sample in group.get("samples", []):
             count += int(sample.get("capture", {}).get("mutation_warning_count", 0))
     return count
+
+
+def _original_capture_timing_summary_from_raw_index(raw_index: dict[str, Any]) -> dict[str, Any]:
+    groups = []
+    timings = []
+    for group in raw_index.get("groups", {}).values():
+        summary = dict(group.get("original_call_timing_summary", {}) or {})
+        sample_timings = [
+            sample.get("capture", {}).get("original_call_timing", {})
+            for sample in group.get("samples", [])
+            if sample.get("capture", {}).get("original_call_timing")
+        ]
+        timings.extend(sample_timings)
+        groups.append(
+            {
+                "group_id": group.get("group_id"),
+                "total_hit_count": int(group.get("total_hit_count", 0)),
+                "sample_count": int(group.get("sample_count", 0)),
+                "original_call_timing_summary": summary,
+                "saved_sample_timing_count": len(sample_timings),
+            }
+        )
+    payload = _original_capture_benchmark_payload(groups=groups, timings=timings, source="raw_index_saved_samples")
+    payload["overall"] = _timing_stats_from_group_summaries(groups)
+    payload["status"] = "present" if payload["overall"].get("count") else "missing"
+    payload["source"] = "raw_index_all_tracked_hits"
+    return payload
+
+
+def _original_capture_benchmark_summary_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    groups = []
+    timings = []
+    for group in manifest.get("case_groups", []):
+        sample_timings = [
+            sample.get("capture", {}).get("original_call_timing", {})
+            for sample in group.get("samples", [])
+            if sample.get("capture", {}).get("original_call_timing")
+        ]
+        timings.extend(sample_timings)
+        groups.append(
+            {
+                "group_id": group.get("group_id"),
+                "selection": group.get("selection", {}),
+                "selected_sample_count": len(group.get("samples", [])),
+                "original_call_timing_summary": group.get("original_call_timing_summary", {}),
+                "selected_sample_timing_count": len(sample_timings),
+            }
+        )
+    return _original_capture_benchmark_payload(groups=groups, timings=timings, source="selected_manifest")
+
+
+def _original_capture_benchmark_payload(
+    *,
+    groups: list[dict[str, Any]],
+    timings: list[dict[str, Any]],
+    source: str,
+) -> dict[str, Any]:
+    elapsed_values = [float(item["elapsed_us"]) for item in timings if item.get("elapsed_us") is not None]
+    python_values = [float(item.get("python_call_us", 0.0)) for item in timings if item.get("elapsed_us") is not None]
+    post_sync_values = [float(item.get("post_call_sync_us", 0.0)) for item in timings if item.get("elapsed_us") is not None]
+    overall = _timing_stats(elapsed_values)
+    if overall["count"]:
+        overall["python_call_us"] = _timing_stats(python_values)
+        overall["post_call_sync_us"] = _timing_stats(post_sync_values)
+    status = "present" if overall["count"] else "missing"
+    return {
+        "schema_version": "phase1.original_capture_benchmark.v1",
+        "status": status,
+        "source": source,
+        "baseline_kind": "captured_original_call_timing_reference",
+        "timing_source": "snapshot_capture_decorator",
+        "speedup_baseline": False,
+        "dump_time_excluded": True,
+        "reference_priority": "advisory_only",
+        "note": (
+            "This is capture-time original framework call timing. It excludes snapshot dump time. "
+            "When linked original_impl is executable, benchmark.py reference timing should be used for speedup."
+        ),
+        "overall": overall,
+        "group_count": len(groups),
+        "groups": groups,
+    }
+
+
+def _timing_stats(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"count": 0}
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        median = ordered[mid]
+    else:
+        median = (ordered[mid - 1] + ordered[mid]) / 2.0
+    return {
+        "count": len(values),
+        "mean_us": sum(values) / len(values),
+        "median_us": median,
+        "min_us": min(values),
+        "max_us": max(values),
+    }
+
+
+def _timing_stats_from_group_summaries(groups: list[dict[str, Any]]) -> dict[str, Any]:
+    count = 0
+    total = 0.0
+    mins = []
+    maxes = []
+    for group in groups:
+        summary = group.get("original_call_timing_summary", {}) or {}
+        group_count = int(summary.get("count", 0) or 0)
+        if not group_count:
+            continue
+        count += group_count
+        total += float(summary.get("total_elapsed_us", 0.0) or 0.0)
+        if summary.get("min_elapsed_us") is not None:
+            mins.append(float(summary["min_elapsed_us"]))
+        if summary.get("max_elapsed_us") is not None:
+            maxes.append(float(summary["max_elapsed_us"]))
+    if not count:
+        return {"count": 0}
+    return {
+        "count": count,
+        "mean_us": total / count,
+        "median_us": None,
+        "min_us": min(mins) if mins else None,
+        "max_us": max(maxes) if maxes else None,
+    }
+
+
+def _write_original_capture_benchmark_report(path: Path, summary: dict[str, Any]) -> None:
+    overall = summary.get("overall", {})
+    lines = [
+        "# Original Capture Benchmark Summary",
+        "",
+        f"- status: `{summary.get('status')}`",
+        f"- baseline_kind: `{summary.get('baseline_kind')}`",
+        f"- source: `{summary.get('source')}`",
+        f"- speedup_baseline: `{summary.get('speedup_baseline')}`",
+        f"- dump_time_excluded: `{summary.get('dump_time_excluded')}`",
+        "",
+        "This timing is advisory. Prefer `benchmark.py --target reference` when linked `original_impl.py` is executable.",
+        "",
+        "## Overall",
+        "",
+        f"- count: `{overall.get('count', 0)}`",
+    ]
+    if overall.get("count"):
+        lines.extend(
+            [
+                f"- mean_us: `{overall.get('mean_us', 0.0):.3f}`",
+                f"- median_us: `{overall.get('median_us', 0.0):.3f}`",
+                f"- min_us: `{overall.get('min_us', 0.0):.3f}`",
+                f"- max_us: `{overall.get('max_us', 0.0):.3f}`",
+            ]
+        )
+    lines.extend(["", "## Groups", "", "| group | samples | mean_us | median_us |", "| --- | ---: | ---: | ---: |"])
+    for group in summary.get("groups", []):
+        group_summary = group.get("original_call_timing_summary", {}) or {}
+        lines.append(
+            "| `{}` | `{}` | `{:.3f}` | `{}` |".format(
+                group.get("group_id"),
+                group.get("selected_sample_timing_count", group.get("saved_sample_timing_count", 0)),
+                float(group_summary.get("mean_elapsed_us", 0.0) or 0.0),
+                "n/a",
+            )
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _original_capture_benchmark_check(task_pack: Path) -> dict[str, Any]:
+    path = task_pack / "docs" / "original_capture_benchmark_summary.json"
+    if not path.exists():
+        return {
+            "status": "missing",
+            "required": False,
+            "speedup_baseline": False,
+            "note": "Capture-time timing reference is missing; task pack may predate this feature.",
+        }
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"status": "invalid", "required": False, "error": repr(exc)}
+    return {
+        "status": data.get("status", "unknown"),
+        "required": False,
+        "path": str(path),
+        "speedup_baseline": bool(data.get("speedup_baseline", False)),
+        "overall": data.get("overall", {}),
+    }
 
 
 class _temporary_decorator:
